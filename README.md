@@ -194,6 +194,7 @@ dremio:
   search_topN: 10
   api:
     polling_interval: 1
+    job_timeout_secs: 600          # SQL job timeout; job is cancelled when exceeded (0 = no timeout)
     http_retry: { max_retries: 20, initial_delay: 1.0, max_delay: 60.0, backoff_multiplier: 2.0 }
   metrics: { enabled: true, port: 9091 }
   # streamable-HTTP auth options:
@@ -235,6 +236,14 @@ prometheus:
   timestamp series of the Python client is not emitted.
 - Remote tool registry merging/proxying applies to the streamable-HTTP server only, like
   upstream's `FastMCPServerWithAuthToken` (stdio serves static tools only).
+- **SQL job timeout + cancellation:** `RunSqlQuery` job polling is bounded by
+  `dremio.api.job_timeout_secs` (default 600 s, `0` disables). When the timeout is exceeded the
+  job is cancelled with `POST .../job/{id}/cancel` (cloud: `/v0/projects/{project_id}/job/{id}/cancel`)
+  and the tool returns a `timed out ... and was cancelled` error. Upstream polls forever.
+- **Unparseable SQL is rejected:** the SELECT-only guard requires the query to parse as a single
+  `SELECT`/`WITH`/`UNION` statement; SQL that cannot be parsed returns an error instead of
+  falling back to a keyword regex (upstream lets unparseable SQL through if it contains no
+  obvious DML keyword). `allow_dml: true` still bypasses the guard.
 
 ## Parity verification
 
@@ -257,15 +266,16 @@ Checked against the Python original with a deterministic mock Dremio/Prometheus 
 
 ## Tests
 
-47 tests (`cargo test`):
+50 tests (`cargo test`):
 
 - `src/**` (31 unit tests): config/YAML/env parsing, PAT resolution, cloud issuer rewrite,
   retry delay math, tool visibility rules, SQL guard, payload truncation, OAuth metadata,
   PKCE, mock JWT issuer, Dremio PAT detection, Dremio job/results flow (wiremock), metrics
   exposition.
-- `tests/integration.rs` (13 tests): end-to-end tool calls against a mock Dremio/Prometheus
-  server (SQL run + truncation + job failure, schema with tags/wiki, lineage error mapping,
-  search with schemas, dynamic remote tools, PromQL, 429 retries, usage report, cloud paths).
+- `tests/integration.rs` (16 tests): end-to-end tool calls against a mock Dremio/Prometheus
+  server (SQL run + truncation + job failure + job timeout/cancel (software & cloud) +
+  unparseable-SQL rejection, schema with tags/wiki, lineage error mapping, search with
+  schemas, dynamic remote tools, PromQL, 429 retries, usage report, cloud paths).
 - `tests/http_server.rs` (3 tests): mock-mode OAuth flow (register/authorize/PKCE/token/
   refresh) over streamable-HTTP, JWKS accept/reject cases, remote tool merge/hide/proxy and
   bearer-token forwarding.

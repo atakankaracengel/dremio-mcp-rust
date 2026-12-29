@@ -292,6 +292,9 @@ fn apply_runtime_mutable(current: &mut Settings, candidate: &Settings) {
         if cur_api.polling_interval != new_api.polling_interval {
             cur_api.polling_interval = new_api.polling_interval;
         }
+        if cur_api.job_timeout_secs != new_api.job_timeout_secs {
+            cur_api.job_timeout_secs = new_api.job_timeout_secs;
+        }
         let new_retry = new_api.http_retry.clone().unwrap_or_else(HttpRetry::default);
         let cur_retry = cur_api.http_retry.get_or_insert_with(HttpRetry::default);
         if cur_retry.max_retries != new_retry.max_retries {

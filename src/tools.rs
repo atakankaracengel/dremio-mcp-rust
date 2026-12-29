@@ -330,44 +330,13 @@ fn arg_string_or_list(args: &Map<String, Value>, key: &str) -> Result<Vec<String
 // ---------------------------------------------------------------------------
 
 /// DML/DDL keywords that the fallback regex checks when SQL parsing fails.
-fn contains_dml_keyword(sql: &str) -> bool {
-    let lower = sql.to_ascii_lowercase();
-    const KEYWORDS: [&str; 8] = [
-        "drop",
-        "insert",
-        "update",
-        "truncate",
-        "delete",
-        "copy into",
-        "alter",
-        "create",
-    ];
-    for kw in KEYWORDS {
-        let mut start = 0usize;
-        while let Some(idx) = lower[start..].find(kw) {
-            let before_ok = if idx == 0 {
-                true
-            } else {
-                let prev = lower.as_bytes()[start + idx - 1];
-                !(prev.is_ascii_alphanumeric() || prev == b'_')
-            };
-            let after_idx = start + idx + kw.len();
-            let after_ok = if after_idx >= lower.len() {
-                true
-            } else {
-                let next = lower.as_bytes()[after_idx];
-                !(next.is_ascii_alphanumeric() || next == b'_')
-            };
-            if before_ok && after_ok {
-                return true;
-            }
-            start += idx + 1;
-        }
-    }
-    false
-}
-
 /// `RunSqlQuery.ensure_query_allowed(s)`.
+///
+/// Only syntactically valid SELECT/WITH/UNION queries (single statement, parsed
+/// as `Statement::Query`) are allowed. SQL that cannot be parsed is rejected
+/// (stricter than the Python original, whose regex fallback let unparseable
+/// SQL through when it contained no obvious DML keyword). `allow_dml: true`
+/// bypasses this guard entirely.
 pub fn ensure_query_allowed(settings: &Settings, sql: &str) -> Result<(), String> {
     if settings
         .dremio
@@ -380,21 +349,17 @@ pub fn ensure_query_allowed(settings: &Settings, sql: &str) -> Result<(), String
     let dialect = GenericDialect {};
     match Parser::parse_sql(&dialect, sql) {
         Ok(stmts) => {
-            let single_safe = !stmts.is_empty()
-                && stmts.iter().all(|s| matches!(s, Statement::Query(_)));
+            let single_safe =
+                !stmts.is_empty() && stmts.iter().all(|s| matches!(s, Statement::Query(_)));
             if single_safe {
                 Ok(())
             } else {
                 Err("The query contains a DML statement. Only select queries are allowed".to_string())
             }
         }
-        Err(_) => {
-            if !contains_dml_keyword(sql) {
-                Ok(())
-            } else {
-                Err("The query contains a DML statement. Only select queries are allowed".to_string())
-            }
-        }
+        Err(e) => Err(format!(
+            "The query could not be parsed. Only valid SELECT queries are allowed: {e}"
+        )),
     }
 }
 
@@ -1063,8 +1028,14 @@ mod tests {
         assert!(ensure_query_allowed(&s, "SELECT 1 UNION ALL SELECT 2").is_ok());
         assert!(ensure_query_allowed(&s, "DROP TABLE t").is_err());
         assert!(ensure_query_allowed(&s, "SELECT * FROM t; DELETE FROM t").is_err());
-        assert!(ensure_query_allowed(&s, "not valid sql %%% select").is_ok());
+        // Unparseable SQL is rejected (stricter than the Python original).
+        let err = ensure_query_allowed(&s, "not valid sql %%% select").unwrap_err();
+        assert!(err.contains("could not be parsed"), "{err}");
         assert!(ensure_query_allowed(&s, "not valid insert into x").is_err());
+        assert!(ensure_query_allowed(&s, "SELECT * FROM").is_err());
+        assert!(ensure_query_allowed(&s, "").is_err());
+        assert!(ensure_query_allowed(&s, "SELECT * FROM t; DROP TABLE t").is_err());
+        assert!(ensure_query_allowed(&s, "SELECT 1 -- trailing comment").is_ok());
     }
 
     #[test]

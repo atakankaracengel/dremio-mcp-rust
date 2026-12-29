@@ -63,6 +63,87 @@ async fn run_sql_query_rejects_dml() {
 }
 
 #[tokio::test]
+async fn run_sql_query_times_out_and_cancels_job() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v3/sql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "job-slow"})))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/job/job-slow"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "jobState": "RUNNING", "queryType": "REST"
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v3/job/job-slow/cancel"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "job-slow"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let yaml = format!(
+        "dremio:\n  uri: {}\n  pat: test-pat\n  api:\n    polling_interval: 0.01\n    job_timeout_secs: 0.08\n",
+        server.uri()
+    );
+    let s = settings_from_sources(Some(&yaml), &Default::default()).unwrap();
+    let started = std::time::Instant::now();
+    let outcome = tools::call_tool(&s, "RunSqlQuery", &args(json!({"query": "SELECT slow"}))).await;
+    assert!(outcome.is_error);
+    assert!(outcome.text.contains("timed out after"), "{}", outcome.text);
+    assert!(outcome.text.contains("was cancelled"), "{}", outcome.text);
+    assert!(started.elapsed().as_secs_f64() < 2.0, "timeout took too long");
+    let reqs = server.received_requests().await.unwrap();
+    assert!(
+        reqs.iter().any(|r| r.method == wiremock::http::Method::POST
+            && r.url.path() == "/api/v3/job/job-slow/cancel"),
+        "cancel endpoint was not called"
+    );
+}
+
+#[tokio::test]
+async fn cloud_job_timeout_uses_project_endpoint_for_cancel() {
+    let server = MockServer::start().await;
+    let project = "11111111-2222-3333-4444-555555555555";
+    Mock::given(method("POST"))
+        .and(path(format!("/v0/projects/{project}/sql")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "job-cloud-slow"})))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/v0/projects/{project}/job/job-cloud-slow")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "jobState": "RUNNING", "queryType": "REST"
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("/v0/projects/{project}/job/job-cloud-slow/cancel")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "job-cloud-slow"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let yaml = format!(
+        "dremio:\n  uri: {}\n  pat: test-pat\n  project_id: {project}\n  api:\n    polling_interval: 0.01\n    job_timeout_secs: 0.08\n",
+        server.uri()
+    );
+    let s = settings_from_sources(Some(&yaml), &Default::default()).unwrap();
+    let outcome = tools::call_tool(&s, "RunSqlQuery", &args(json!({"query": "SELECT slow"}))).await;
+    assert!(outcome.is_error);
+    assert!(outcome.text.contains("timed out after"), "{}", outcome.text);
+}
+
+#[tokio::test]
+async fn run_sql_query_rejects_unparseable_sql() {
+    let s = dremio_settings("http://127.0.0.1:9", "");
+    let outcome = tools::call_tool(&s, "RunSqlQuery", &args(json!({"query": "SELECT FROM WHERE %%%"}))).await;
+    assert!(outcome.is_error);
+    assert!(outcome.text.contains("Only SELECT queries are allowed"));
+}
+
+#[tokio::test]
 async fn run_sql_query_surfaces_job_failure() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))

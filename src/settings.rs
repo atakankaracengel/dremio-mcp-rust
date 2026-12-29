@@ -18,6 +18,10 @@ fn default_polling_interval() -> Option<f64> {
     Some(1.0)
 }
 
+fn default_job_timeout_secs() -> Option<f64> {
+    Some(600.0)
+}
+
 fn default_max_retries() -> Option<u32> {
     Some(20)
 }
@@ -259,6 +263,16 @@ impl Dremio {
             .unwrap_or(1.0);
         crate::api::feature_flags::float_flag("dremio.api.polling_interval", configured)
     }
+    /// Maximum time (seconds) to wait for a SQL job before cancelling it.
+    /// `0` disables the timeout. Defaults to 600 seconds.
+    pub fn job_timeout_secs(&self) -> f64 {
+        let configured = self
+            .api
+            .as_ref()
+            .and_then(|a| a.job_timeout_secs)
+            .unwrap_or(600.0);
+        crate::api::feature_flags::float_flag("dremio.api.job_timeout_secs", configured)
+    }
     pub fn http_retry(&self) -> HttpRetry {
         let base = self
             .api
@@ -408,6 +422,9 @@ pub struct ApiSettings {
     pub http_retry: Option<HttpRetry>,
     #[serde(default = "default_polling_interval", skip_serializing_if = "Option::is_none")]
     pub polling_interval: Option<f64>,
+    /// Maximum seconds to wait for a SQL job before cancelling it; `0` = no timeout.
+    #[serde(default = "default_job_timeout_secs", skip_serializing_if = "Option::is_none")]
+    pub job_timeout_secs: Option<f64>,
 }
 
 impl Default for ApiSettings {
@@ -415,6 +432,7 @@ impl Default for ApiSettings {
         Self {
             http_retry: Some(HttpRetry::default()),
             polling_interval: default_polling_interval(),
+            job_timeout_secs: default_job_timeout_secs(),
         }
     }
 }

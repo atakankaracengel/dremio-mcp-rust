@@ -121,15 +121,42 @@ async fn fetch_results(
     parse_job_results(&value)
 }
 
+/// Ask Dremio to cancel a job (best effort; failures are only logged).
+async fn cancel_job(settings: &Settings, endpoint: &str, job_id: &str) {
+    let url = format!("{endpoint}/job/{job_id}/cancel");
+    match post_json(settings, &url, None, &[]).await {
+        Ok(_) => tracing::warn!("Job {job_id} cancelled after exceeding the timeout"),
+        Err(e) => tracing::warn!("Failed to cancel timed-out job {job_id}: {e}"),
+    }
+}
+
 async fn wait_for_job(settings: &Settings, endpoint: &str, job_id: &str) -> Result<Job, ApiError> {
-    let delay = settings
-        .dremio
-        .as_ref()
-        .map(|d| d.polling_interval())
-        .unwrap_or(1.0);
+    let dremio = settings.dremio.as_ref();
+    let delay = dremio.map(|d| d.polling_interval()).unwrap_or(1.0);
+    let timeout_secs = dremio.map(|d| d.job_timeout_secs()).unwrap_or(600.0);
+    let deadline = if timeout_secs > 0.0 {
+        Some(tokio::time::Instant::now() + Duration::from_secs_f64(timeout_secs))
+    } else {
+        None
+    };
     let mut job = parse_job(&get_json(settings, &format!("{endpoint}/job/{job_id}"), &[]).await?)?;
     while !job.done() {
-        tokio::time::sleep(Duration::from_secs_f64(delay.max(0.0))).await;
+        match deadline {
+            Some(deadline) => {
+                let now = tokio::time::Instant::now();
+                if now >= deadline {
+                    cancel_job(settings, endpoint, job_id).await;
+                    return Err(ApiError::Transport(format!(
+                        "Job {job_id} timed out after {timeout_secs}s and was cancelled"
+                    )));
+                }
+                let sleep = Duration::from_secs_f64(delay.max(0.0)).min(deadline - now);
+                tokio::time::sleep(sleep).await;
+            }
+            None => {
+                tokio::time::sleep(Duration::from_secs_f64(delay.max(0.0))).await;
+            }
+        }
         job = parse_job(&get_json(settings, &format!("{endpoint}/job/{job_id}"), &[]).await?)?;
     }
     if !job.succeeded() {
