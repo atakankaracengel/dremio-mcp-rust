@@ -151,6 +151,9 @@ end up in panic-location strings inside the binary:
 
 ```powershell
 $env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=cargo"
+# also trim absolute paths from C sources compiled by MSVC (e.g. aws-lc-sys);
+# add the 8.3 short path variant too if your profile has one (dir /x C:\Users)
+$env:CFLAGS_x86_64_pc_windows_msvc = "/d1trimfile:$env:USERPROFILE"
 cargo build --release
 ```
 
